@@ -22,7 +22,7 @@ from app.services.ecg_explanation_service import build_explanation_payload, merg
 from app.services.ecg_preprocessing_service import prepare_for_classifier
 from app.services.ecg_studio_service import analyze_for_studio
 from app.services.risk_score_service import compute_risk_assessment, enrich_prediction_dict
-from app.utils.csv_ecg import CSVValidationError, parse_ecg_csv, validate_csv_file
+from app.utils.csv_ecg import CSVValidationError, MAX_FILE_BYTES, parse_ecg_csv, validate_csv_file
 from app.services.universal_ecg_ingestion_service import (
     build_universal_analysis_payload,
     decide_ingestion,
@@ -58,35 +58,17 @@ async def ecg_upload(
     if not file.filename:
         raise HTTPException(status_code=400, detail="Missing filename.")
 
-    raw = await file.read()
+    raw = await file.read(MAX_FILE_BYTES + 1)
+    if len(raw) > MAX_FILE_BYTES:
+        raise HTTPException(status_code=413, detail="File too large (max 50 MB).")
     if not raw:
         raise HTTPException(status_code=400, detail="Empty upload.")
 
     mime = file.content_type or "application/octet-stream"
     decision = decide_ingestion(raw=raw, filename=file.filename, mime_type=mime)
 
-    try:
-        safe_name, stored_path, size = persist_upload_bytes(
-            user_id=current.id,
-            original_name=file.filename,
-            mime_type=mime,
-            raw=raw,
-        )
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to store upload: {e}") from e
-
-    upload = ECGUpload(
-        user_id=current.id,
-        filename=safe_name,
-        stored_path=stored_path,
-        file_size=size,
-        mime_type=mime,
-        original_name=file.filename,
-    )
-    db.add(upload)
-    db.commit()
-    db.refresh(upload)
-
+    # Validate and analyze first, so malformed uploads or an unavailable model
+    # do not leave private files or incomplete records behind.
     settings = get_settings()
     fs_used = float(settings.ecg_default_sampling_rate_hz)
     try:
@@ -94,10 +76,28 @@ async def ecg_upload(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     except ClassifierUnavailableError as e:
-        # CSV and waveform-derived paths can hit strict inference; keep contract.
         raise HTTPException(status_code=503, detail=e.message) from e
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Upload processing failed: {e}") from e
+        raise HTTPException(status_code=500, detail="Upload processing failed.") from e
+
+    try:
+        safe_name, stored_path, size = persist_upload_bytes(
+            user_id=current.id, original_name=file.filename, mime_type=mime, raw=raw,
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail="Failed to store upload.") from e
+
+    upload = ECGUpload(
+        user_id=current.id, filename=safe_name, stored_path=stored_path,
+        file_size=size, mime_type=mime, original_name=file.filename,
+    )
+    try:
+        db.add(upload)
+        db.flush()
+    except Exception as e:
+        db.rollback()
+        Path(stored_path).unlink(missing_ok=True)
+        raise HTTPException(status_code=500, detail="Failed to save upload.") from e
 
     analysis = ECGAnalysis(
         upload_id=upload.id,
@@ -107,8 +107,13 @@ async def ecg_upload(
         prediction_result=pred,
         preprocess_metadata=meta,
     )
-    db.add(analysis)
-    db.commit()
+    try:
+        db.add(analysis)
+        db.commit()
+    except Exception as e:
+        db.rollback()
+        Path(stored_path).unlink(missing_ok=True)
+        raise HTTPException(status_code=500, detail="Failed to save analysis.") from e
     db.refresh(analysis)
 
     return {

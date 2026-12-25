@@ -91,8 +91,8 @@ async def stream_signal_chunks(
 
     i = 0
     n = int(sig.size)
-    cs = int(max(1, chunk_size))
-    delay = max(0.0, float(tick_ms) / 1000.0)
+    cs = int(np.clip(chunk_size, 1, 512))
+    delay = min(1.0, max(0.01, float(tick_ms) / 1000.0))
 
     while True:
         j = i + cs
@@ -102,8 +102,8 @@ async def stream_signal_chunks(
         else:
             # wrap or finish
             if loop:
-                out = np.concatenate([sig[i:n], sig[0 : (j - n)]]).tolist()
-                i = (j - n) % n
+                out = sig[(np.arange(cs) + i) % n].tolist()
+                i = j % n
             else:
                 out = sig[i:n].tolist()
                 i = n

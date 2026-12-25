@@ -161,7 +161,7 @@ def build_universal_analysis_payload(
                 "reliability": {
                     "data_source": "raw_signal",
                     "reliability_label": "High",
-                    "analysis_label": "High reliability (raw signal analysis)",
+                    "analysis_label": "Raw signal analysis (research only; not clinically validated)",
                     "disclaimer": DISCLAIMER,
                 },
             }
@@ -218,7 +218,7 @@ def build_universal_analysis_payload(
         meta["reliability"] = {
             "data_source": "report_text",
             "reliability_label": "Medium",
-            "analysis_label": "Report-based interpretation (moderate to high reliability)",
+            "analysis_label": "Report field extraction (unvalidated; not a diagnosis)",
             "disclaimer": DISCLAIMER,
         }
         pred_report = {
@@ -230,7 +230,7 @@ def build_universal_analysis_payload(
             "mock": True,
             "data_source": "report_text",
             "reliability_label": "Medium",
-            "analysis_label": "Report-based interpretation (moderate to high reliability)",
+            "analysis_label": "Report field extraction (unvalidated; not a diagnosis)",
             "disclaimer": DISCLAIMER,
             "manual_input_required": bool(report.confidence < 0.35),
             "manual_input_fields": ["heart_rate", "pr_interval", "qrs_duration", "qtc", "symptoms"],

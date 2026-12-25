@@ -10,6 +10,7 @@ from typing import Optional
 
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.core.security import hash_password
 from app.models import PasswordResetToken, User
 from app.services.auth_service import get_user_by_email
@@ -28,6 +29,9 @@ def issue_password_reset_token(db: Session, email: str) -> None:
     If user exists: revoke pending tokens, create new token, log plain token once (dev email).
     If user does not exist: no-op (caller returns generic message).
     """
+    # No email provider is configured. Never log reset credentials by default.
+    if not get_settings().allow_dev_password_reset_logs:
+        return
     user = get_user_by_email(db, email)
     if not user:
         return

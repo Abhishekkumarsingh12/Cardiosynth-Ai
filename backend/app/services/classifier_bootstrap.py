@@ -4,8 +4,8 @@ Ensure `arrhythmia_model.h5` exists before serving traffic.
 - Path: `ECG_CLASSIFIER_MODEL_PATH` or `ml_models/arrhythmia_model.h5`.
 - Missing file + TensorFlow installed → subprocess `training/train_classifier.py` (optionally `--bootstrap-quick`).
 - Optional: `ECG_AUTO_PREPARE_DATASET=true` runs `setup_dataset.py` when NPZ is missing (downloads data).
-- Training failure → dummy Keras model only if ENABLE_MOCK_INFERENCE=true (dev convenience).
-- No TensorFlow + no weights → `RuntimeError` at startup (unless skip bootstrap).
+- Training failure leaves the classifier unavailable; explicit mock inference is labeled at runtime.
+- No TensorFlow + no weights → classifier remains unavailable; the API can still start.
 
 `SKIP_CLASSIFIER_AUTO_BOOTSTRAP=true` disables this entire step.
 """
@@ -43,28 +43,6 @@ def _try_import_tensorflow() -> bool:
         return True
     except ImportError:
         return False
-
-
-def save_dummy_classifier(path: Path, *, seq_len: int = 187, n_classes: int = 5) -> None:
-    """
-    Minimal Keras model: input (seq_len, 1), 5-class softmax. Not clinically valid.
-    """
-    import tensorflow as tf
-
-    path.parent.mkdir(parents=True, exist_ok=True)
-    model = tf.keras.Sequential(
-        [
-            tf.keras.layers.Input(shape=(seq_len, 1)),
-            tf.keras.layers.GlobalAveragePooling1D(),
-            tf.keras.layers.Dense(n_classes, activation="softmax"),
-        ]
-    )
-    model.compile(optimizer="adam", loss="sparse_categorical_crossentropy")
-    x = tf.random.normal((16, seq_len, 1))
-    y = tf.constant([0, 1, 2, 3, 4, 0, 1, 2, 3, 4, 0, 1, 2, 3, 4, 0], dtype=tf.int32)
-    model.fit(x, y, epochs=1, verbose=0)
-    model.save(str(path))
-    log.warning("Saved dummy ECG classifier to %s (not for clinical use)", path)
 
 
 def _run_training_subprocess(*, bootstrap_quick: bool) -> int:
@@ -109,7 +87,6 @@ def ensure_classifier_model() -> None:
         return
 
     path = resolved_classifier_path()
-    seq_len = int(settings.ecg_classifier_input_length)
 
     if path.is_file():
         log.info("ECG classifier weights found at %s", path)
@@ -140,17 +117,7 @@ def ensure_classifier_model() -> None:
     log.error("Classifier training failed (exit code %s) or output file still missing", code)
 
     if settings.enable_mock_inference:
-        try:
-            save_dummy_classifier(path, seq_len=seq_len)
-            log.warning("Training failed; dummy classifier saved to %s (ENABLE_MOCK_INFERENCE=true)", path)
-        except Exception as e:
-            msg = (
-                f"No classifier at {path} after training (exit {code}) and dummy save failed: {e}. "
-                "Run: python setup_dataset.py && python training/train_classifier.py"
-            )
-            log.exception("%s", msg)
-            if os.environ.get("ECG_CLASSIFIER_STRICT", "").strip().lower() in ("1", "true", "yes"):
-                raise RuntimeError(msg) from e
+        log.warning("Classifier unavailable; explicit mock inference remains enabled and labeled.")
         return
 
     log.error(

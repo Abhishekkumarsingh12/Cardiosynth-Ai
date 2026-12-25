@@ -21,28 +21,17 @@ export function useLiveECGStream({
   const [meta, setMeta] = useState(null);
   const [waveform, setWaveform] = useState([]);
   const lastChunkAtRef = useRef(0);
-  const simPhaseRef = useRef(0);
   const wsRef = useRef(null);
 
-  const canConnect = enabled && (mode !== "analysis" || !!analysisId);
+  const canConnect = enabled && !!token && (mode !== "analysis" || !!analysisId);
 
   const url = useMemo(() => {
     if (!canConnect) return "";
-    // IMPORTANT: The monitor expects this exact backend path.
-    // Default local dev: ws://127.0.0.1:8000/ws/ecg-stream/{analysis_id}
-    const base = import.meta?.env?.VITE_BACKEND_WS_URL || "ws://127.0.0.1:8000";
-    if (mode === "analysis") {
-      const u = new URL(`${base.replace(/^http/, "ws")}/ws/ecg-stream/${analysisId}`);
-      // token is optional on this compat route; keep it if available for secured deployments.
-      if (token) u.searchParams.set("token", token);
-      return u.toString();
-    }
-
-    // Keep existing streaming route for non-analysis modes (demo).
-    const loc = window.location;
-    const proto = loc.protocol === "https:" ? "wss:" : "ws:";
-    const u = new URL(`${proto}//${loc.host}/api/ecg/live`);
-    if (token) u.searchParams.set("token", token);
+    const base = import.meta.env.VITE_BACKEND_WS_URL || import.meta.env.VITE_API_URL || window.location.origin;
+    const u = new URL("/api/ecg/live", base);
+    u.protocol = u.protocol === "https:" || u.protocol === "wss:" ? "wss:" : "ws:";
+    u.searchParams.set("token", token);
+    if (mode === "analysis") u.searchParams.set("analysis_id", String(analysisId));
     u.searchParams.set("mode", mode);
     if (condition) u.searchParams.set("condition", condition);
     u.searchParams.set("chunk_size", String(chunkSize));
@@ -71,22 +60,18 @@ export function useLiveECGStream({
     wsRef.current = ws;
 
     ws.onopen = () => {
-      console.log("[WS] open:", url);
       setStatus("live");
     };
     ws.onerror = () => {
-      console.log("[WS] error");
       setStatus("error");
       setError("WebSocket connection error.");
     };
     ws.onclose = (ev) => {
-      console.log("[WS] close:", { code: ev.code, reason: ev.reason, wasClean: ev.wasClean });
-      setStatus("closed");
+      setStatus((previous) => previous === "error" ? previous : "closed");
     };
     ws.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data);
-        console.log("Received:", msg);
         if (msg?.type === "meta") {
           setMeta(msg);
           return;
@@ -118,6 +103,7 @@ export function useLiveECGStream({
     };
 
     return () => {
+      ws.onopen = ws.onerror = ws.onclose = ws.onmessage = null;
       try {
         ws.close();
       } catch {
@@ -127,42 +113,8 @@ export function useLiveECGStream({
     };
   }, [canConnect, url, windowSize]);
 
-  // Fallback: if backend sends nothing (or is down), simulate a moving ECG-like waveform.
-  useEffect(() => {
-    if (!enabled) return undefined;
-
-    const intervalMs = Math.max(10, Number(tickMs) || 40);
-    const W = Math.max(16, Number(windowSize) || 520);
-    const cs = Math.max(4, Number(chunkSize) || 24);
-    const silenceMs = 900;
-
-    const id = setInterval(() => {
-      const last = lastChunkAtRef.current;
-      const tooQuiet = !last || Date.now() - last > silenceMs;
-      if (!tooQuiet) return;
-
-      // Simple ECG-ish: sine + a narrow periodic "QRS-like" spike + mild noise
-      const out = [];
-      let phase = simPhaseRef.current || 0;
-      for (let k = 0; k < cs; k += 1) {
-        phase += 0.12;
-        const base = Math.sin(phase) * 0.12;
-        const beat = (phase % (Math.PI * 2)) / (Math.PI * 2); // 0..1
-        const qrs = Math.exp(-Math.pow((beat - 0.18) / 0.03, 2)) * 1.0;
-        const noise = (Math.random() - 0.5) * 0.02;
-        out.push(base + qrs + noise);
-      }
-      simPhaseRef.current = phase;
-
-      setWaveform((prev) => {
-        const updated = prev.concat(out);
-        return updated.length > W ? updated.slice(updated.length - W) : updated;
-      });
-    }, intervalMs);
-
-    return () => clearInterval(id);
-  }, [enabled, tickMs, windowSize, chunkSize]);
-
+  // Never synthesize an unlabelled waveform for a stored recording.
+  // The server has an explicit, labelled synthetic_demo mode.
   return { status, error, meta, series: waveform };
 }
 

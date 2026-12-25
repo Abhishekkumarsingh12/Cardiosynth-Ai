@@ -6,13 +6,14 @@ Signal column selection priority:
 2) signal
 3) lead_ii
 4) first non-time numeric column
-5) fallback to first numeric column (only if it's the only numeric column)
+5) reject time-only or invalid-signal input
 """
 
 from __future__ import annotations
 
 from typing import Any, BinaryIO, Optional, Tuple
 
+import numpy as np
 import pandas as pd
 
 
@@ -87,9 +88,12 @@ def parse_ecg_csv(file_like: BinaryIO) -> Tuple[list[float], str, dict[str, Any]
         meta: dict with selected column info + basic stats + inferred fs (if possible)
     """
     try:
-        df = pd.read_csv(file_like, nrows=MAX_ROWS)
+        df = pd.read_csv(file_like, nrows=MAX_ROWS + 1)
     except Exception as e:
         raise CSVValidationError(f"Could not parse CSV: {e}") from e
+
+    if len(df) > MAX_ROWS:
+        raise CSVValidationError(f"CSV exceeds {MAX_ROWS:,} rows.")
 
     if df.empty or len(df.columns) == 0:
         raise CSVValidationError("CSV has no columns.")
@@ -97,7 +101,7 @@ def parse_ecg_csv(file_like: BinaryIO) -> Tuple[list[float], str, dict[str, Any]
     # Collect numeric candidates (>=10 numeric samples)
     numeric: list[tuple[str, str, list[float]]] = []  # (orig_name, norm_name, values)
     for col in list(df.columns):
-        s = pd.to_numeric(df[col], errors="coerce").dropna()
+        s = pd.to_numeric(df[col], errors="coerce").replace([np.inf, -np.inf], np.nan).dropna()
         if len(s) >= 10:
             numeric.append((str(col), _normalize_colname(str(col)), s.astype(float).tolist()))
 
@@ -131,9 +135,12 @@ def parse_ecg_csv(file_like: BinaryIO) -> Tuple[list[float], str, dict[str, Any]
                 chosen = item
                 break
 
-    # If still none, only numeric column is time — fall back to it
+    # A time-only file is not an ECG recording.
     if chosen is None:
-        chosen = numeric[0]
+        raise CSVValidationError("No numeric ECG signal column found (time alone is not a waveform).")
+    raw_signal = pd.to_numeric(df[chosen[0]], errors="coerce")
+    if not np.isfinite(raw_signal.to_numpy(dtype=float)).all():
+        raise CSVValidationError("Selected ECG signal contains missing or non-finite samples.")
 
     signal_values = chosen[2]
     sig_min = float(min(signal_values)) if signal_values else 0.0

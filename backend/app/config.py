@@ -1,8 +1,9 @@
 """Application configuration. Loads from environment variables."""
 
+import secrets
 from functools import lru_cache
 
-from pydantic import AliasChoices, Field
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -15,7 +16,19 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "CardioSynth AI"
-    secret_key: str = "change-me-in-production-use-openssl-rand-hex-32"
+    secret_key: str = Field(default_factory=lambda: secrets.token_urlsafe(48))
+    allow_dev_password_reset_logs: bool = False
+
+    @field_validator("secret_key", mode="before")
+    @classmethod
+    def validate_secret_key(cls, value):
+        if value is None or str(value).strip() in {"", "change-me-in-production-use-openssl-rand-hex-32"}:
+            # Safe single-process local default; configure a persistent secret for deployment.
+            return secrets.token_urlsafe(48)
+        if len(str(value)) < 32:
+            raise ValueError("SECRET_KEY must contain at least 32 characters")
+        return value
+
     algorithm: str = "HS256"
     access_token_expire_minutes: int = 60 * 24
 
@@ -46,7 +59,7 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("ENABLE_MOCK_INFERENCE", "enable_mock_inference"),
     )
     # If true, skip ensure_classifier_model() at startup (use pre-baked images / manual weights only)
-    skip_classifier_auto_bootstrap: bool = False
+    skip_classifier_auto_bootstrap: bool = True
     # If true and NPZ missing during bootstrap, run setup_dataset.py --max-records (network + disk heavy)
     ecg_auto_prepare_dataset: bool = False
 

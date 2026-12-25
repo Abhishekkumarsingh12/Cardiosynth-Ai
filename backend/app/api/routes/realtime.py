@@ -95,7 +95,7 @@ async def ecg_live_ws(
             condition=condition,
         )
     except Exception as e:
-        await ws.send_json({"type": "error", "message": str(e)})
+        await ws.send_json({"type": "error", "message": "Waveform could not be streamed."})
         await ws.close(code=1011)
         return
 
@@ -126,7 +126,6 @@ async def ecg_live_ws(
             if not cleaned:
                 continue
 
-            print("Sending chunk:", len(cleaned))
 
             # Contract: each data message must be { "chunk": [float, ...] }
             # Keep seq for debugging/ordering.
@@ -146,18 +145,12 @@ async def ecg_stream_ws_compat(ws: WebSocket, analysis_id: int, token: Optional[
     Path (no /api prefix): /ws/ecg-stream/{analysis_id}
     Payload: { "chunk": [float, ...] }
     """
-    # Accept first so clients can see early error messages.
+    # A stored waveform is private data: authenticate every connection.
+    user = _auth_user_from_token(token) if token else None
+    if not user:
+        await ws.close(code=4401)
+        return
     await ws.accept()
-    print(f"WS connection established: analysis_id={analysis_id}")
-
-    # Optional auth: if token is provided, enforce user ownership.
-    user = None
-    if token:
-        user = _auth_user_from_token(token)
-        if not user:
-            await ws.send_json({"type": "error", "message": "unauthorized"})
-            await ws.close(code=4401)
-            return
 
     db = SessionLocal()
     try:
@@ -166,7 +159,7 @@ async def ecg_stream_ws_compat(ws: WebSocket, analysis_id: int, token: Optional[
             await ws.send_json({"type": "error", "message": "analysis not found"})
             await ws.close(code=4404)
             return
-        if user and a.user_id != user.id:
+        if a.user_id != user.id:
             await ws.send_json({"type": "error", "message": "forbidden"})
             await ws.close(code=4403)
             return
@@ -176,19 +169,22 @@ async def ecg_stream_ws_compat(ws: WebSocket, analysis_id: int, token: Optional[
             await ws.close(code=4404)
             return
 
-        signal, _meta = build_stream_source(
+        signal, meta = build_stream_source(
             stored_csv_path=u.stored_path,
             sampling_rate_hz=a.sampling_rate_hz,
             mode="analysis",
             condition=None,
         )
     except Exception as e:
-        await ws.send_json({"type": "error", "message": str(e)})
+        await ws.send_json({"type": "error", "message": "Waveform could not be streamed."})
         await ws.close(code=1011)
         return
     finally:
         db.close()
 
+    await ws.send_json({"type": "meta", "source": meta.source,
+                        "sampling_rate_hz": meta.sampling_rate_hz,
+                        "signal_length": meta.signal_length})
     seq = 0
     try:
         async for chunk in stream_signal_chunks(signal, chunk_size=24, tick_ms=40, loop=True):
@@ -202,10 +198,8 @@ async def ecg_stream_ws_compat(ws: WebSocket, analysis_id: int, token: Optional[
                     cleaned.append(fv)
             if not cleaned:
                 continue
-            print("Sending chunk:", len(cleaned))
             await ws.send_json({"seq": seq, "chunk": cleaned})
             seq += 1
             await asyncio.sleep(0)
     except WebSocketDisconnect:
-        print("WS disconnect")
         return
